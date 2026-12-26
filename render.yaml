@@ -1,0 +1,19 @@
+# Tells Render how to host Twiggy. In Render: New > Blueprint, then pick this repository.
+services:
+  - type: web
+    name: twiggy
+    runtime: node
+    plan: free
+    region: singapore # Next to the Neon database.
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      # Render asks for this value when the Blueprint is created. It must never be written here.
+      - key: DATABASE_URL
+        sync: false
+      # Rate limits count by the address that Render's own proxy reports.
+      - key: TRUST_PROXY
+        value: "1"
+      - key: EVAL_TOKENS_ENABLED
+        value: "true"

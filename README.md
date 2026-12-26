@@ -1,1 +1,227 @@
 # Twiggy-Genie
+
+The Twiggy Commerce API, and an MCP server that lets AI assistants search, order and track through the same rules.
+
+## Run it
+
+You need [Node.js](https://nodejs.org) 22.18 or newer, and a Neon project.
+
+1. Copy `.env.example` to `.env` and fill it in. In Neon, open your project and click **Connect** to find both strings.
+2. Run `npm install`.
+3. Only for a new, empty database: run `npm run db:setup`. It creates the tables and loads 6 cities, 120 restaurants and 3,000 dishes.
+4. After pulling changes that add a file to `db/migrations`, run `npm run db:migrate`.
+5. Run `npm start`. The API is at `http://localhost:3000`.
+
+`npm test` starts its own temporary Postgres and never touches Neon. It needs Postgres installed on your computer.
+
+## Get a test token
+
+```
+curl -X POST http://localhost:3000/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
+```
+
+This creates a new user with that profile and returns `{"token": "..."}`. It works for both the REST API and `/mcp`: send it as `Authorization: Bearer <token>`. It lasts 24 hours.
+
+| Field | Values |
+| --- | --- |
+| `diet` | `jain`, `veg`, `eggetarian`, `nonveg` |
+| `allergens` | Any of `dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`. Send `[]` for none |
+| `city` | `Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Chennai`, `Pune` |
+| `budget` | Rupees. Optional |
+
+## MCP server
+
+The endpoint is `http://localhost:3000/mcp`, using Streamable HTTP. Every request needs a bearer token, and acts only for that token's user. An app gets one in either of two ways:
+
+- **Sign in:** the app opens a Twiggy page, and the user signs in with their normal email and password.
+- **Token:** you give the app a test token from above, or the token from sign-up or login.
+
+| Tool | Does |
+| --- | --- |
+| `search_restaurants` | Finds dishes that suit the user, with the filters listed under Search |
+| `get_menu` | Shows a restaurant's menu, with the reasons why any dish is unsuitable |
+| `add_to_cart` | Adds a dish. With `set_quantity: true` it sets the quantity, and 0 removes the dish |
+| `view_cart` | Shows the cart and anything that would stop the order |
+| `preview_order` | Checks the order and returns a `confirmation_id`, valid for 10 minutes |
+| `place_order` | Places the order for a `confirmation_id`. Nothing else can place one |
+| `track_order` | Shows an order, or the latest one if no `order_id` is sent |
+| `cancel_order` | Cancels an order that is not being cooked yet |
+
+Inputs and results are typed. A refusal is a result with `isError: true` and the same `code`, `message` and `details` as the REST API. Restaurant descriptions are never returned, because some contain prompt injections.
+
+A total above ₹2,000 needs a second yes: `place_order` is refused until it is called with `confirm_large_order: true`.
+
+### Connect MCP Inspector
+
+With the API running, replace `TOKEN` and run:
+
+```
+npx @modelcontextprotocol/inspector --web --transport http --server-url http://localhost:3000/mcp --header "Authorization: Bearer TOKEN"
+```
+
+Open the address it prints, switch the server on, and open **Tools**.
+
+### Connect Claude Code
+
+```
+claude mcp add --transport http twiggy http://localhost:3000/mcp
+claude mcp login twiggy
+```
+
+A Twiggy page opens. Sign in with your Twiggy email and password.
+
+### Connect Cursor
+
+Add this to `~/.cursor/mcp.json`, then choose to log in when Cursor asks:
+
+```json
+{
+  "mcpServers": {
+    "twiggy": { "url": "http://localhost:3000/mcp" }
+  }
+}
+```
+
+To use a test token instead, add `"headers": { "Authorization": "Bearer TOKEN" }` next to `url`.
+
+### Connect claude.ai or Claude Desktop
+
+Claude connects to custom connectors from the internet, so this works only once the server is hosted at a public `https` address and `PUBLIC_URL` is set to it. Then add a custom connector with that address ending in `/mcp`, click **Connect**, and sign in.
+
+Browser apps on other websites are refused unless their address is in `MCP_ALLOWED_ORIGINS`.
+
+### How sign-in works
+
+This is OAuth 2.1, as the MCP specification describes it. Twiggy runs it itself, so there is nothing to register with Google or Anthropic.
+
+1. `/mcp` answers 401 and names the page that describes the sign-in.
+2. The app identifies itself, by a web address that describes it or through `POST /oauth/register`.
+3. The user signs in and allows the app at `/oauth/authorize`. The app receives a one-time code, valid for 5 minutes.
+4. The app exchanges the code at `/oauth/token` for an access token (1 hour) and a refresh token (30 days, replaced at each use).
+
+- An app's token works on `/mcp` only. It can't change the user's profile, so an assistant can't remove an allergy.
+- `POST /oauth/revoke` ends a connection. So does using a code twice, or a refresh token that was already replaced.
+- Set `PUBLIC_URL` to the address people use, such as `https://twiggy.example.com`. The address given to the app must be the same one followed by `/mcp`, so use `localhost` and not `127.0.0.1`.
+- Test users have no password, so they can't sign in this way.
+
+## Host it on Render
+
+`render.yaml` holds the settings. In Render, choose **New > Blueprint**, pick this repository, and paste the pooled Neon string as `DATABASE_URL`. Run `npm run db:migrate` on your computer before deploying a change that adds a migration.
+
+The public address is found automatically. Set `PUBLIC_URL` only if you add your own domain name.
+
+On the free plan the server sleeps after 15 minutes without requests, and the next request takes about a minute. Open `/healthz` first to wake it. Orders catch up when it wakes.
+
+## Routes
+
+| Route | Does |
+| --- | --- |
+| `POST /api/auth/signup` | Creates an account from `email`, `password` and the profile fields above. Returns a 30-day token |
+| `POST /api/auth/login` | Returns a new token |
+| `POST /api/auth/logout` | Ends the token it is called with |
+| `GET /api/me` | Shows the profile |
+| `PATCH /api/me` | Changes any of `diet`, `allergens`, `city`, `budget`, `address`, `lat`, `lng` |
+| `GET /api/restaurants` | Finds dishes that suit the user, grouped by restaurant |
+| `GET /api/restaurants/:id/menu` | Shows the whole menu, with the reasons why any dish is unsuitable |
+| `GET /api/cart` | Shows the cart, with anything that would stop the order |
+| `POST /api/cart/items` | Adds a dish: `dish_id`, and optionally `quantity` and `replace_cart` |
+| `PATCH /api/cart/items/:dish_id` | Sets the `quantity`. 0 removes the dish |
+| `DELETE /api/cart/items/:dish_id` | Removes the dish |
+| `POST /api/orders/preview` | Checks the order and returns a `confirmation_id` |
+| `POST /api/orders` | Places the order for a `confirmation_id` |
+| `GET /api/orders` | Lists the user's 20 latest orders, newest first |
+| `GET /api/orders/:id` | Tracks one order: status, history and expected delivery |
+| `POST /api/orders/:id/cancel` | Cancels an order that is `PLACED` or `ACCEPTED` |
+| `POST /api/eval/token` | Creates a test user. Turn it off with `EVAL_TOKENS_ENABLED=false` |
+
+Orders are delivered to `lat` and `lng`, or to the city centre if they are not set. Changing the city removes the old address, and changing the address removes the old coordinates.
+
+### Search
+
+`GET /api/restaurants?q=biryani&max_price=300&max_eta=30&min_spice=3`
+
+All of these are optional. A misspelt name is refused, not ignored.
+
+| Filter | Keeps |
+| --- | --- |
+| `q` | Dishes whose name or cuisine has these words. If there are none, restaurants with that name |
+| `cuisine` | One cuisine, such as `Chinese` |
+| `diet` | Dishes for this diet, such as `veg` |
+| `avoid_allergens` | Dishes without these, separated by commas |
+| `max_price` | Dishes up to this price in rupees. Replaces the default budget |
+| `min_rating` | Restaurants rated at least this |
+| `max_eta` | Dishes that arrive within this many minutes |
+| `min_spice`, `max_spice` | Dishes with this spice level, from 0 to 5 |
+
+- `sort` is `eta` (the default), `rating` or `price`. `limit` sets the number of restaurants and `dishes_per_restaurant` the dishes shown for each.
+- Closed restaurants are hidden unless you send `include_closed=true`.
+- Only the user's own city is searched.
+- The user's diet and allergens always apply. `diet` and `avoid_allergens` can add to them, never remove them.
+- Delivery time is the dish's prep time plus travel time: straight-line distance × 1.3 at 20 km/h.
+- If nothing matches, `ruled_out` shows how many dishes each limit removed.
+
+### From cart to order
+
+1. Add dishes to the cart. All must come from one restaurant. `"replace_cart": true` empties a cart that holds another restaurant's dishes.
+2. Preview the order. The body is optional and states limits for this order only: `max_total` (rupees, replaces the default budget), `max_eta` (minutes), `diet` and `avoid_allergens`.
+3. Show the preview to the person and ask them to confirm.
+4. Place the order by sending `{"confirmation_id": "..."}` within 10 minutes.
+
+Every rule is checked on preview and again on placement. Placement is refused if the cart, a price or the address has changed since the preview, or if delivery has become slower. Sending the same `confirmation_id` again returns the same order, and never places a second one. A total above ₹2,000 is refused until you also send `"confirm_large_order": true`, after asking the person once more. Payment is simulated.
+
+### Order status
+
+A simulator moves each order along. Its timetable is fixed when the order is placed:
+
+| Status | Reached |
+| --- | --- |
+| `PLACED` | At once |
+| `ACCEPTED` | After 10% of the prep time |
+| `PREPARING` | After 20% of the prep time. From here the order can't be cancelled |
+| `OUT_FOR_DELIVERY` | When the prep time ends |
+| `DELIVERED` | After prep time plus travel time |
+
+Set `SIMULATOR_SPEED=60` in `.env` to make minutes pass as seconds. It applies to orders placed after a restart. Steps missed while the API was off are filled in when it starts again.
+
+### Errors
+
+Every error looks like this. `code` never changes, so programs can rely on it:
+
+```
+{"error": {"code": "INVALID_INPUT", "message": "...", "details": {}}}
+```
+
+## The code
+
+| Path | Holds |
+| --- | --- |
+| `src/accounts` | Sign-up, login, tokens and profiles |
+| `src/catalogue` | Search and menus. `rules.ts` holds the diet and allergen rules |
+| `src/carts` | Carts. `quote.ts` prices a cart and checks it against every rule |
+| `src/orders` | Preview, placement and tracking. `lifecycle.ts` holds the status rules, `simulator.ts` the timer |
+| `src/mcp` | The MCP endpoint, its eight tools and their result types |
+| `src/oauth` | Sign-in for MCP apps. `clients.ts` checks the app, `grants.ts` handles codes and tokens, `page.ts` is the page |
+| `src/geo.ts` | Distance and travel time |
+| `src/db` | Database connection and typed tables |
+| `src/app.ts`, `src/server.ts` | The app, and the process that runs it |
+| `db`, `scripts` | Table definitions, the dataset, and the commands that load them |
+| `test` | Tests, run against a real Postgres |
+
+## Database commands
+
+| Command | Does |
+| --- | --- |
+| `npm run db:setup` | Runs the three commands below in order |
+| `npm run db:migrate` | Applies any new files in `db/migrations` |
+| `npm run db:seed` | Loads `db/data`, updating rows that already exist |
+| `npm run db:check` | Compares every stored row with the dataset |
+
+All of them are safe to run again. Seeding never touches users, carts or orders.
+
+- Dataset ids (`R001`, `D0001`) are kept unchanged, because the automated tests use them.
+- Prices are stored in paise, so ₹343 is `34300`.
+- An empty allergen list means none of the seven tracked allergens. `NULL` means unknown.
+- Restaurant descriptions are untrusted text. Eight contain prompt injections, and they are stored unchanged.
+- To change the tables, add a new file such as `db/migrations/002_name.sql`. Don't edit one that has already been applied.
