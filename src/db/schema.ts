@@ -2,6 +2,8 @@
 import {
   boolean, customType, doublePrecision, integer, jsonb, numeric, pgTable, smallint, text, time, timestamp, uuid,
 } from "drizzle-orm/pg-core";
+import type { Item, Pending } from "../genie/items.ts";
+import type { ChatLimits } from "../genie/limits.ts";
 
 export const ALLERGENS = ["dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"] as const;
 
@@ -172,4 +174,22 @@ export const orderEvents = pgTable("order_events", {
   orderId: uuid("order_id").notNull(),
   status: text({ enum: ORDER_STATUSES }).notNull(),
   occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+});
+
+export const genieConversations = pgTable("genie_conversations", {
+  id: uuid().primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull(),
+  model: text().notNull(),
+  pending: jsonb().$type<Pending>(),
+  limits: jsonb().$type<ChatLimits>().notNull().default({}),
+  busyUntil: timestamp("busy_until", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const genieItems = pgTable("genie_items", {
+  conversationId: uuid("conversation_id").notNull(),
+  position: integer().notNull(),
+  item: jsonb().$type<Item>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

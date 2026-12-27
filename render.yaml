@@ -12,6 +12,9 @@ services:
       # Render asks for this value when the Blueprint is created. It must never be written here.
       - key: DATABASE_URL
         sync: false
+      # Genie's key. Without it, only Genie is off.
+      - key: GEMINI_API_KEY
+        sync: false
       # Rate limits count by the address that Render's own proxy reports.
       - key: TRUST_PROXY
         value: "1"

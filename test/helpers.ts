@@ -6,12 +6,13 @@ import { afterAll, beforeAll, inject } from "vitest";
 import { createApp } from "../src/app.ts";
 import { loadConfig, type Config } from "../src/config.ts";
 import { connect } from "../src/db/client.ts";
+import type { ChatModel } from "../src/genie/model.ts";
 import { Simulator } from "../src/orders/simulator.ts";
 
 type Reply = { status: number; body: any; headers: Headers };
 
 /** Starts the real app on a free port, with its own copy of the database. */
-export function startApi(overrides: Partial<Config> = {}) {
+export function startApi(overrides: Partial<Config> = {}, model?: ChatModel) {
   const databaseServer = inject("databaseServer");
   const name = `test_${randomUUID().replaceAll("-", "")}`;
   const databaseUrl = `${databaseServer}/${name}`;
@@ -28,7 +29,7 @@ export function startApi(overrides: Partial<Config> = {}) {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const config = { ...loadConfig({ DATABASE_URL: databaseUrl }), publicUrl: base, ...overrides };
-    server.on("request", createApp(db, config, simulator));
+    server.on("request", createApp(db, config, simulator, model));
   });
   afterAll(async () => {
     await new Promise((resolve) => server.close(resolve));

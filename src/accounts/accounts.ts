@@ -1,6 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { Db } from "../db/client.ts";
+import type { Db, Queryable } from "../db/client.ts";
 import { users } from "../db/schema.ts";
 import { AppError } from "../errors.ts";
 import { hashPassword, verifyPassword } from "./passwords.ts";
@@ -12,12 +12,17 @@ const email = z.string().trim().toLowerCase().max(254).pipe(z.email());
 export const signUpInput = newProfileInput.extend({ email, password: z.string().min(8).max(200) });
 export const logInInput = z.object({ email, password: z.string().max(200) });
 
-export async function signUp(db: Db, { email, password, ...profile }: z.output<typeof signUpInput>) {
+export async function createUser(db: Queryable, { email, password, ...profile }: z.output<typeof signUpInput>) {
   const values = { ...(await newProfile(db, profile)), email, passwordHash: await hashPassword(password) };
+  // The unique index on email decides, so two sign-ups at the same moment cannot both succeed.
+  const [user] = await db.insert(users).values(values).onConflictDoNothing().returning();
+  if (!user) throw new AppError(409, "EMAIL_TAKEN", "An account with this email already exists. Log in instead.");
+  return user;
+}
+
+export async function signUp(db: Db, input: z.output<typeof signUpInput>) {
   return db.transaction(async (tx) => {
-    // The unique index on email decides, so two sign-ups at the same moment cannot both succeed.
-    const [user] = await tx.insert(users).values(values).onConflictDoNothing().returning();
-    if (!user) throw new AppError(409, "EMAIL_TAKEN", "An account with this email already exists. Log in instead.");
+    const user = await createUser(tx, input);
     return { user, ...(await issueToken(tx, user.id, LOGIN_TOKEN_LIFETIME)) };
   });
 }

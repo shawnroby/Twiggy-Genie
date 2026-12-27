@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { THINKING, type Thinking } from "./genie/gemini.ts";
 import { isLoopback } from "./loopback.ts";
 
 /** Passwords are typed on pages at this address, so it needs https everywhere but on this computer. */
@@ -25,6 +26,12 @@ const schema = z.object({
   SIMULATOR_SPEED: z.coerce.number().positive().max(10_000).default(1),
   MCP_ALLOWED_ORIGINS: z.string().default(""),
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+  // An empty value in .env means "not set".
+  GEMINI_API_KEY: z.string().trim().optional().transform((key) => key || undefined),
+  GENIE_MESSAGES_PER_USER: z.coerce.number().int().positive().default(100),
+  GENIE_MESSAGES_TOTAL: z.coerce.number().int().positive().default(1000),
+  GENIE_THINKING: z.enum(THINKING).default("low"),
+  GENIE_MODEL: z.string().trim().min(1).default("gemini-helium"),
 });
 
 export type Config = {
@@ -39,6 +46,13 @@ export type Config = {
   mcpAllowedOrigins: string[];
   /** Number of proxies in front of the API, so rate limits see the real client address. */
   trustProxy: number;
+  /** Without a key, everything works except Genie. */
+  geminiApiKey: string | undefined;
+  genieModel: string;
+  /** More thinking is slower. The rules that must hold are in code, so they don't depend on it. */
+  genieThinking: Thinking;
+  /** Messages Genie answers in 24 hours. */
+  genieDailyMessages: { perUser: number; total: number };
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -57,5 +71,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     simulatorSpeed: result.data.SIMULATOR_SPEED,
     mcpAllowedOrigins: result.data.MCP_ALLOWED_ORIGINS.split(",").map((origin) => origin.trim()).filter(Boolean),
     trustProxy: result.data.TRUST_PROXY,
+    geminiApiKey: result.data.GEMINI_API_KEY,
+    genieModel: result.data.GENIE_MODEL,
+    genieThinking: result.data.GENIE_THINKING,
+    genieDailyMessages: { perUser: result.data.GENIE_MESSAGES_PER_USER, total: result.data.GENIE_MESSAGES_TOTAL },
   };
 }

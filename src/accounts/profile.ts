@@ -9,8 +9,8 @@ export type User = typeof users.$inferSelect;
 export type Diet = User["diet"];
 export type Allergen = User["allergens"][number];
 
-const DIETS = users.diet.enumValues;
-const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"] as const;
+export const DIETS = users.diet.enumValues;
+export const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"] as const;
 
 /** Farther than this from the city centre, coordinates are taken to be a mistake. */
 const MAX_KM_FROM_CENTRE = 60;

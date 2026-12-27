@@ -1,6 +1,6 @@
 # Twiggy-Genie
 
-The Twiggy Commerce API, and an MCP server that lets AI assistants search, order and track through the same rules.
+The Twiggy Commerce API, an MCP server that lets AI assistants search, order and track through the same rules, and Genie, Twiggy's own assistant.
 
 ## Run it
 
@@ -10,7 +10,8 @@ You need [Node.js](https://nodejs.org) 22.18 or newer, and a Neon project.
 2. Run `npm install`.
 3. Only for a new, empty database: run `npm run db:setup`. It creates the tables and loads 6 cities, 120 restaurants and 3,000 dishes.
 4. After pulling changes that add a file to `db/migrations`, run `npm run db:migrate`.
-5. Run `npm start`. The API is at `http://localhost:3000`.
+5. `npm install` also builds the web app. After changing anything in `web/`, run `npm run build`.
+6. Run `npm start`. Genie is at `http://localhost:3000`, and the API at the same address.
 
 `npm test` starts its own temporary Postgres and never touches Neon. It needs Postgres installed on your computer.
 
@@ -31,11 +32,45 @@ This creates a new user with that profile and returns `{"token": "..."}`. It wor
 | `city` | `Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Chennai`, `Pune` |
 | `budget` | Rupees. Optional |
 
+## Genie
+
+Genie is Twiggy's own chat assistant. It orders through the same `/mcp` tools as any other assistant.
+
+1. Get a free key at [Google AI Studio](https://aistudio.google.com/apikey) and put it in `.env` as `GEMINI_API_KEY`. On the free tier, Google may use what is sent to improve its products. Genie never sends the user's email or address, but whatever the user types is sent.
+2. Run `npm run db:migrate`, `npm run build` and `npm run dev`, then open `http://localhost:3000`.
+
+Anyone can look around, but chatting needs an account, because Genie orders by the user's diet, allergies and address. The browser stays signed in with a cookie that scripts can't read and that works only from Twiggy's own page, never on `/mcp`.
+
+The free tier allows only a few requests a day: 20 for `gemini-helium`, which is about 5 orders. Set `GENIE_MODEL` in `.env` to use another Gemini model.
+
+- To edit the web app with instant reload, keep `npm run dev` running and run `npm run dev:web` in a second terminal.
+- To chat in a terminal as a new test user, run `npm run genie`. To choose the user: `npm run genie -- --diet jain --allergens soy,dairy --city Pune --budget 400`
+
+| Request | Does |
+| --- | --- |
+| `POST /api/genie/messages` | Sends `{"message": "...", "conversation_id": "..."}`. Leave out `conversation_id` to start a new chat. The answer is a stream of server-sent events |
+| `GET /api/genie/conversations/:id` | Shows a saved chat |
+| `GET /api/genie/conversations/latest` | Shows the user's latest chat |
+
+### Guardrails
+
+These are in code, so they hold even if the model makes a mistake or is tricked:
+
+- **Ordering:** the model never gets `place_order`. Code places the order, and only when the user's next message after a preview is a clear yes. Above ₹2,000 it asks twice. Cancelling needs a yes too.
+- **Diet and allergies:** the profile's always apply. Any stated in a chat are added for that chat, and no message can remove one.
+- **Price and time:** limits are read from the user's own message and added to every search and preview. Only the user can raise one.
+- **Portions:** "dinner for two" is remembered until the order is placed, also after a change of restaurant. A preview with fewer main courses than people is sent back to the model once. The dataset has no courses, so the starters and desserts are listed by name in `src/genie/portions.ts`.
+- **Untracked allergies:** for one that Twiggy has no data on, such as mustard, the user is warned at once and in every preview.
+- **Hidden instructions:** restaurant descriptions never reach the model, and names are shortened to one line.
+- **Use:** each user has a daily message limit, and so does Genie as a whole.
+
+To check them: `npx vitest run test/guardrails.test.ts`. It runs 15 cases against a stand-in model that misbehaves on purpose.
+
 ## MCP server
 
 The endpoint is `http://localhost:3000/mcp`, using Streamable HTTP. Every request needs a bearer token, and acts only for that token's user. An app gets one in either of two ways:
 
-- **Sign in:** the app opens a Twiggy page, and the user signs in with their normal email and password.
+- **Sign in:** the app opens a Twiggy page, and the user signs in with their normal email and password, or creates an account there.
 - **Token:** you give the app a test token from above, or the token from sign-up or login.
 
 | Tool | Does |
@@ -108,7 +143,7 @@ This is OAuth 2.1, as the MCP specification describes it. Twiggy runs it itself,
 
 ## Host it on Render
 
-`render.yaml` holds the settings. In Render, choose **New > Blueprint**, pick this repository, and paste the pooled Neon string as `DATABASE_URL`. Run `npm run db:migrate` on your computer before deploying a change that adds a migration.
+`render.yaml` holds the settings. In Render, choose **New > Blueprint**, pick this repository, and paste the pooled Neon string as `DATABASE_URL` and your Gemini key as `GEMINI_API_KEY`. Run `npm run db:migrate` on your computer before deploying a change that adds a migration.
 
 The public address is found automatically. Set `PUBLIC_URL` only if you add your own domain name.
 
@@ -121,6 +156,7 @@ On the free plan the server sleeps after 15 minutes without requests, and the ne
 | `POST /api/auth/signup` | Creates an account from `email`, `password` and the profile fields above. Returns a 30-day token |
 | `POST /api/auth/login` | Returns a new token |
 | `POST /api/auth/logout` | Ends the token it is called with |
+| `GET /api/session` | Shows who is signed in to the web app. `POST` to `/login`, `/signup` or `/logout` under it changes that |
 | `GET /api/me` | Shows the profile |
 | `PATCH /api/me` | Changes any of `diet`, `allergens`, `city`, `budget`, `address`, `lat`, `lng` |
 | `GET /api/restaurants` | Finds dishes that suit the user, grouped by restaurant |

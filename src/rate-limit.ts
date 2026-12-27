@@ -1,12 +1,13 @@
-import type { RequestHandler } from "express";
-import { rateLimit } from "express-rate-limit";
+import type { RequestHandler, Response } from "express";
+import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { AppError } from "./errors.ts";
 
-/** Counts requests for each client address. */
-export function limitPerMinute(limit: number): RequestHandler {
+/** Counts requests for each client address, or for each `key`. */
+export function limitPerMinute(limit: number, key?: (res: Response) => string): RequestHandler {
   return rateLimit({
     windowMs: 60_000,
     limit,
+    keyGenerator: (req, res) => (key ? key(res as Response) : ipKeyGenerator(req.ip ?? "")),
     standardHeaders: true,
     legacyHeaders: false,
     handler: (_req, _res, next) =>

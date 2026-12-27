@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import { describe, expect, test } from "vitest";
 import { signUp, signUpInput } from "../src/accounts/accounts.ts";
 import { loadConfig } from "../src/config.ts";
-import { oauthClients, oauthCodes, oauthGrants, oauthRefreshTokens } from "../src/db/schema.ts";
+import { oauthClients, oauthCodes, oauthGrants, oauthRefreshTokens, users } from "../src/db/schema.ts";
 import { allowsRedirect, checkedAddress, findClient, isPublicAddress, readDescription } from "../src/oauth/clients.ts";
 import { startApi } from "./helpers.ts";
 
@@ -373,6 +373,94 @@ describe.concurrent("tokens", () => {
   test("an unknown grant type is refused by name", async () => {
     const { client_id } = await newApp();
     expect((await post("/oauth/token", { client_id, grant_type: "password" })).json().error).toBe("unsupported_grant_type");
+  });
+});
+
+describe("creating an account while connecting", () => {
+  const answers = {
+    email: "new@example.com", password: PASSWORD, diet: "veg", allergens: "peanut", city: "Pune",
+    address: "12 Test Road", budget: "350.50",
+  };
+  const create = (app: App, changes: Record<string, string> = {}, leaveOut: string[] = []) => {
+    const fields: Record<string, string> = { ...app.ask, ...answers, ...changes, decision: "create" };
+    for (const name of leaveOut) delete fields[name];
+    return post("/oauth/authorize", fields);
+  };
+  const usersCalled = (email: string) => db.select().from(users).where(eq(users.email, email));
+
+  test("the page offers it, and keeps the app's request and the email", async () => {
+    const app = await newApp();
+    expect(await (await openPage(app.ask)).text()).toContain('value="show_signup"');
+    const { status, text } = await post("/oauth/authorize", { ...app.ask, email: "a@example.com", password: "secret typed", decision: "show_signup" });
+    expect(status).toBe(200);
+    expect(text).toContain("Create a Twiggy account and connect Test app");
+    expect(text).toContain(`name="code_challenge" value="${app.ask.code_challenge}"`);
+    expect(text).toContain('value="a@example.com"');
+    expect(text).not.toContain("secret typed");
+    expect(text).not.toContain("role=\"alert\"");
+    expect((await post("/oauth/authorize", { ...app.ask, decision: "show_signin" })).text).toContain("Sign in and allow");
+  });
+
+  test("makes the account, connects the app, and the same login works everywhere", async () => {
+    const app = await newApp();
+    const { status, returned } = await create(app);
+    expect(status).toBe(303);
+    expect(returned!.searchParams.get("state")).toBe("a state");
+    const tokens = (await exchange(app, returned!.searchParams.get("code")!)).json();
+    expect(await mcpStatus(tokens.access_token)).toBe(200);
+
+    const login = await request("POST", "/api/auth/login", { email: answers.email, password: PASSWORD });
+    expect(login.body.user).toMatchObject({
+      diet: "veg", allergens: ["peanut"], city: "Pune", address: "12 Test Road", budget: 350.5,
+    });
+  });
+
+  test("keeps every ticked allergy", async () => {
+    const app = await newApp();
+    const body = new URLSearchParams({ ...app.ask, ...answers, email: "many@example.com", decision: "create" });
+    body.append("allergens", "tree_nut");
+    const reply = await fetch(url("/oauth/authorize"), { method: "POST", headers: newVisitor(), body, redirect: "manual" });
+    expect(reply.status).toBe(303);
+    expect((await usersCalled("many@example.com"))[0]!.allergens).toEqual(["peanut", "tree_nut"]);
+  });
+
+  test("no allergies has to be said", async () => {
+    const app = await newApp();
+    const silent = await create(app, { email: "none@example.com" }, ["allergens"]);
+    expect(silent.status).toBe(400);
+    expect(silent.text).toContain("Choose your allergies");
+    const both = await create(app, { email: "none@example.com", no_allergies: "yes" });
+    expect(both.text).toContain("Keep only the right one");
+    expect(await usersCalled("none@example.com")).toEqual([]);
+    expect((await create(app, { email: "none@example.com", no_allergies: "yes" }, ["allergens"])).status).toBe(303);
+    expect((await usersCalled("none@example.com"))[0]!.allergens).toEqual([]);
+  });
+
+  test.each([
+    ["email", "nonsense", "valid email"], ["password", "short", "8 to 200"], ["diet", "", "your diet"],
+    ["allergens", "mustard", "from the list"], ["city", "Paris", "your city"], ["address", " ", "delivery address"],
+    ["budget", "-5", "amount in rupees"], ["budget", "lots", "amount in rupees"],
+  ])("a wrong %s (%s) is explained and nothing is created", async (field, value, message) => {
+    const reply = await create(await newApp(), { email: "wrong@example.com", [field]: value });
+    expect(reply.status).toBe(400);
+    expect(reply.text).toContain(message);
+    expect(reply.text).not.toContain(PASSWORD);
+    expect(await usersCalled("wrong@example.com")).toEqual([]);
+  });
+
+  test("an email that is taken leads to the sign-in form and changes nothing", async () => {
+    const { email } = await newUser();
+    const reply = await create(await newApp(), { email, password: "another password" });
+    expect(reply.status).toBe(409);
+    expect(reply.returned).toBeUndefined();
+    expect(reply.text).toContain("already exists");
+    expect(reply.text).toContain("Sign in and allow");
+    expect((await usersCalled(email))[0]!.allergens).toEqual(["peanut"]);
+  });
+
+  test("typed text can't add anything to the page", async () => {
+    const { text } = await create(await newApp(), { address: '"><script>x</script>', city: "" });
+    expect(text).not.toContain("<script>");
   });
 });
 

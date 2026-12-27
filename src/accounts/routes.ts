@@ -12,6 +12,8 @@ declare global {
     interface Locals {
       /** Set by `requireUser`. */
       user: User;
+      /** The token this request came with. */
+      token: string;
     }
   }
 }
@@ -20,13 +22,28 @@ export function bearerToken(req: Request): string | undefined {
   return /^Bearer +(\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
 }
 
+/** Holds the login of Twiggy's own web page. Scripts on the page can't read it. */
+export const SESSION_COOKIE = "twiggy_session";
+
+/** Browsers set this header themselves, so another website can't use the visitor's cookie. */
+export function isOwnPage(req: Request): boolean {
+  return req.get("sec-fetch-site") === "same-origin";
+}
+
+export function sessionToken(req: Request): string | undefined {
+  if (!isOwnPage(req)) return undefined;
+  return new RegExp(`(?:^|; *)${SESSION_COOKIE}=([\\w-]+)`).exec(req.get("cookie") ?? "")?.[1];
+}
+
 /**
  * Routes placed after this one can read `res.locals.user`.
  * Connected apps such as Claude get tokens for /mcp only, so they can't change a user's allergies in the profile.
  */
-export function requireUser(db: Db, { allowApps = false } = {}): RequestHandler {
+export function requireUser(db: Db, { allowApps = false, allowCookie = false } = {}): RequestHandler {
   return async (req, res, next) => {
-    res.locals.user = await authenticate(db, bearerToken(req), { allowApps });
+    const token = bearerToken(req) ?? (allowCookie ? sessionToken(req) : undefined);
+    res.locals.user = await authenticate(db, token, { allowApps });
+    res.locals.token = token!;
     next();
   };
 }
@@ -59,8 +76,8 @@ export function publicAccountRoutes(db: Db, config: Config): Router {
 export function accountRoutes(db: Db): Router {
   const router = Router();
 
-  router.post("/auth/logout", async (req, res) => {
-    await revokeToken(db, bearerToken(req)!);
+  router.post("/auth/logout", async (_req, res) => {
+    await revokeToken(db, res.locals.token);
     res.status(204).end();
   });
 

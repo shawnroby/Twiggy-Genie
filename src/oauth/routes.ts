@@ -1,7 +1,8 @@
 // Lets MCP apps connect with the user's normal Twiggy login (OAuth 2.1, as the MCP specification asks).
 import express, { Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import { z } from "zod";
-import { checkLogin, logInInput } from "../accounts/accounts.ts";
+import { checkLogin, createUser, logInInput } from "../accounts/accounts.ts";
+import type { User } from "../accounts/profile.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { AppError, toVisibleError } from "../errors.ts";
@@ -9,7 +10,8 @@ import { limitPerMinute } from "../rate-limit.ts";
 import { allowsRedirect, findClient, registerClient } from "./clients.ts";
 import { OAuthError } from "./errors.ts";
 import { createCode, disconnect, exchangeCode, refreshTokens } from "./grants.ts";
-import { PAGE_HEADERS, problemPage, signInPage } from "./page.ts";
+import { PAGE_HEADERS, problemPage, signInPage, signUpPage } from "./page.ts";
+import { checkSignUp, typedValues } from "./signup.ts";
 
 const RESOURCE_METADATA = "/.well-known/oauth-protected-resource";
 const mcpUrl = (config: Config) => `${config.publicUrl}/mcp`;
@@ -117,19 +119,41 @@ export function oauthRoutes(db: Db, config: Config): Router {
     const request = await checkRequest(req.body);
     const { fields, client } = request;
     res.set(PAGE_HEADERS);
-    if (req.body.decision !== "allow") {
-      return returnToApp(res, fields, { error: "access_denied", error_description: "The user cancelled." });
+    const values = typedValues(req.body);
+
+    async function allow(user: User) {
+      const code = await createCode(db, {
+        userId: user.id, clientId: client.id, redirectUri: fields.redirect_uri, codeChallenge: fields.code_challenge,
+      });
+      returnToApp(res, fields, { code });
     }
-    const login = logInInput.safeParse(req.body);
-    const user = login.success ? await checkLogin(db, login.data) : undefined;
-    if (!user) {
-      const email = typeof req.body.email === "string" ? req.body.email : "";
-      return void res.status(400).send(signInPage({ ...request, email, error: "The email or password is wrong." }));
+
+    switch (req.body.decision) {
+      case "show_signin":
+        return void res.send(signInPage({ ...request, email: values.email }));
+      case "show_signup":
+        return void res.send(signUpPage({ ...request, values }));
+      case "allow": {
+        const login = logInInput.safeParse(req.body);
+        const user = login.success ? await checkLogin(db, login.data) : undefined;
+        if (user) return allow(user);
+        const error = "The email or password is wrong.";
+        return void res.status(400).send(signInPage({ ...request, email: values.email, error }));
+      }
+      case "create": {
+        const checked = checkSignUp(req.body);
+        if ("error" in checked) return void res.status(400).send(signUpPage({ ...request, values, error: checked.error }));
+        try {
+          return await allow(await createUser(db, checked.input));
+        } catch (error) {
+          if (!(error instanceof AppError && error.code === "EMAIL_TAKEN")) throw error;
+          const message = "An account with this email already exists. Sign in instead.";
+          return void res.status(409).send(signInPage({ ...request, email: values.email, error: message }));
+        }
+      }
+      default:
+        returnToApp(res, fields, { error: "access_denied", error_description: "The user cancelled." });
     }
-    const code = await createCode(db, {
-      userId: user.id, clientId: client.id, redirectUri: fields.redirect_uri, codeChallenge: fields.code_challenge,
-    });
-    returnToApp(res, fields, { code });
   });
 
   const showProblem: ErrorRequestHandler = (error, _req, res, _next) => {
