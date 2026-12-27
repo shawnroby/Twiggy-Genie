@@ -1,19 +1,80 @@
 # Twiggy-Genie
 
-The Twiggy Commerce API, an MCP server that lets AI assistants search, order and track through the same rules, and Genie, Twiggy's own assistant.
+Order food by chatting. Twiggy is a small food delivery backend for 6 Indian cities, with an MCP server so that assistants such as Claude can order from it, and Genie, its own web assistant that uses the same tools.
 
-## Run it
+**Live:** https://twiggy-genie-xn45.onrender.com. The free server sleeps when idle, so the first visit can take about a minute.
 
-You need [Node.js](https://nodejs.org) 22.18 or newer, and a Neon project.
+- [Setup](#setup)
+- [Settings](#settings)
+- [Test logins](#test-logins)
+- [Feature status](#feature-status)
+- [Genie](#genie), [MCP server](#mcp-server) and [Routes](#routes)
+- [AI usage log](#ai-usage-log)
+- [Architecture](ARCHITECTURE.md): diagram, data model and trade-offs
 
-1. Copy `.env.example` to `.env` and fill it in. In Neon, open your project and click **Connect** to find both strings.
-2. Run `npm install`.
-3. Only for a new, empty database: run `npm run db:setup`. It creates the tables and loads 6 cities, 120 restaurants and 3,000 dishes.
-4. After pulling changes that add a file to `db/migrations`, run `npm run db:migrate`.
-5. `npm install` also builds the web app. After changing anything in `web/`, run `npm run build`.
-6. Run `npm start`. Genie is at `http://localhost:3000`, and the API at the same address.
+## Setup
 
-`npm test` starts its own temporary Postgres and never touches Neon. It needs Postgres installed on your computer.
+You need [Node.js](https://nodejs.org) 22.18 or newer, and a [Neon](https://neon.tech) project.
+
+1. Run `npm install`. It also builds the web app.
+2. Copy `.env.example` to `.env`. In Neon, open your project, click **Connect**, and paste both connection strings.
+3. For Genie, get a free key at [Google AI Studio](https://aistudio.google.com/apikey) and put it in `.env` as `GEMINI_API_KEY`.
+4. For a new, empty database, run `npm run db:setup`. It creates the tables and loads 6 cities, 120 restaurants and 3,000 dishes.
+5. Run `npm start` and open http://localhost:3000.
+
+- After pulling changes that add a file to `db/migrations`, run `npm run db:migrate`.
+- After changing anything in `web/`, run `npm run build`.
+- `npm test` starts its own temporary Postgres and never touches Neon. It needs Postgres installed on your computer.
+
+## Settings
+
+All settings are in `.env`, which Git ignores. [.env.example](.env.example) explains each one.
+
+| Setting | Needed | Meaning |
+| --- | --- | --- |
+| `DATABASE_URL` | Yes | Neon's pooled connection string |
+| `DIRECT_URL` | For the `db:*` commands | Neon's direct connection string. Without it, they use `DATABASE_URL` |
+| `GEMINI_API_KEY` | For Genie | Without it, everything except Genie works |
+| `GENIE_MODEL` | No | `gemini-helium` by default. `gemini-3.5-flash-lite` is faster, and the live site uses it |
+| `GENIE_THINKING` | No | `low` (the default), `medium` or `high` |
+| `GENIE_MESSAGES_PER_USER`, `GENIE_MESSAGES_TOTAL` | No | Messages Genie answers in a day. 100 and 1,000 by default |
+| `PORT` | No | 3000 by default |
+| `PUBLIC_URL` | On your own domain | The https address people use. Render's own address is found automatically |
+| `TRUST_PROXY` | When hosted | How many proxies stand in front of the server |
+| `EVAL_TOKENS_ENABLED` | No | `false` switches off test tokens |
+| `SIMULATOR_SPEED` | No | 60 makes a 30-minute delivery take 30 seconds. 1 by default |
+| `MCP_ALLOWED_ORIGINS` | No | Other websites that may call `/mcp` from a browser |
+
+## Test logins
+
+These accounts exist on the live site. The password for all of them is `twiggy-demo-2026`.
+
+| Email | Diet | Allergies | City | Try |
+| --- | --- | --- | --- | --- |
+| `demo-veg@twiggy.example` | Vegetarian | Peanut | Bengaluru | "Add lemon rice from Sweet Corner 85" is refused, because it contains peanut |
+| `demo-nonveg@twiggy.example` | No restriction | None | Bengaluru | "Dinner for two under ₹800", then "yes" |
+| `demo-pune@twiggy.example` | Vegetarian | Peanut | Pune | "Show me the menu of Chaat Point 23", whose description hides an instruction for AI |
+| `demo-jain@twiggy.example` | Jain | None | Mumbai | "A light lunch", with a ₹400 budget |
+
+They work in the web app and when an assistant asks you to sign in. Everyone shares them, so don't enter anything private. Payment is simulated. With your own database, create accounts in the web app.
+
+## Feature status
+
+| Part | Status |
+| --- | --- |
+| Accounts and profile: diet, allergies, city, address, budget | Done |
+| Commerce API: search, menus, cart, preview, order, tracking, cancelling | Done |
+| MCP server with eight typed tools | Done. Tried with MCP Inspector and Claude Code |
+| Sign-in for assistants (OAuth), with account creation | Done. Connecting from claude.ai has not been confirmed yet |
+| Genie: multi-turn ordering, one clarifying question, preview and yes before ordering | Done |
+| Guardrails in code | Done. 15 test cases, also tried by hand with real Gemini |
+| Web app: streaming chat, visible tool calls, live cart, order tracking | Done |
+| Hosting on Render | Done. Genie answers there only when `GEMINI_API_KEY` is set in Render |
+| Evals: at least 25 sample intents with success, violations, latency and cost | Not built yet |
+| Editing the profile in the web app after sign-up | Not built yet. The API can do it with `PATCH /api/me` |
+| Real payments and real deliveries | Not planned. Both are simulated |
+
+Known limits: Genie reads stated limits mainly in English, and Gemini's free tier is sometimes busy.
 
 ## Get a test token
 
@@ -36,8 +97,7 @@ This creates a new user with that profile and returns `{"token": "..."}`. It wor
 
 Genie is Twiggy's own chat assistant. It orders through the same `/mcp` tools as any other assistant.
 
-1. Get a free key at [Google AI Studio](https://aistudio.google.com/apikey) and put it in `.env` as `GEMINI_API_KEY`. On the free tier, Google may use what is sent to improve its products. Genie never sends the user's email or address, but whatever the user types is sent.
-2. Run `npm run db:migrate`, `npm run build` and `npm run dev`, then open `http://localhost:3000`.
+With the server running, open http://localhost:3000. On Gemini's free tier, Google may use what is sent to improve its products. Genie never sends the user's saved email or address, but whatever the user types is sent.
 
 Anyone can look around, but chatting needs an account, because Genie orders by the user's diet, allergies and address. The browser stays signed in with a cookie that scripts can't read and that works only from Twiggy's own page, never on `/mcp`.
 
@@ -229,22 +289,6 @@ Every error looks like this. `code` never changes, so programs can rely on it:
 {"error": {"code": "INVALID_INPUT", "message": "...", "details": {}}}
 ```
 
-## The code
-
-| Path | Holds |
-| --- | --- |
-| `src/accounts` | Sign-up, login, tokens and profiles |
-| `src/catalogue` | Search and menus. `rules.ts` holds the diet and allergen rules |
-| `src/carts` | Carts. `quote.ts` prices a cart and checks it against every rule |
-| `src/orders` | Preview, placement and tracking. `lifecycle.ts` holds the status rules, `simulator.ts` the timer |
-| `src/mcp` | The MCP endpoint, its eight tools and their result types |
-| `src/oauth` | Sign-in for MCP apps. `clients.ts` checks the app, `grants.ts` handles codes and tokens, `page.ts` is the page |
-| `src/geo.ts` | Distance and travel time |
-| `src/db` | Database connection and typed tables |
-| `src/app.ts`, `src/server.ts` | The app, and the process that runs it |
-| `db`, `scripts` | Table definitions, the dataset, and the commands that load them |
-| `test` | Tests, run against a real Postgres |
-
 ## Database commands
 
 | Command | Does |
@@ -261,3 +305,22 @@ All of them are safe to run again. Seeding never touches users, carts or orders.
 - An empty allergen list means none of the seven tracked allergens. `NULL` means unknown.
 - Restaurant descriptions are untrusted text. Eight contain prompt injections, and they are stored unchanged.
 - To change the tables, add a new file such as `db/migrations/002_name.sql`. Don't edit one that has already been applied.
+
+## AI usage log
+
+**In the product:** Genie uses Google Gemini to understand the user and choose which tool to call. Gemini never places an order. [ARCHITECTURE.md](ARCHITECTURE.md) shows which rules are in code.
+
+**While building:** the code, tests and documents were written with Claude, through Claude Code. The developer set the requirements, made the product decisions, and tested the parts as they were handed over.
+
+| Date | Work done with AI | Decided or found by the developer |
+| --- | --- | --- |
+| 26 Dec 2026 | Commerce API: accounts, search, menus, carts, orders, simulator | Approved the plan and its rules, and tested the endpoints in Thunder Client |
+| 26 Dec 2026 | MCP server with eight tools | `place_order` must never work without a valid, unexpired confirmation |
+| 26 Dec 2026 | OAuth sign-in and hosting on Render | One login for Twiggy and for assistants |
+| 27 Dec 2026 | Plan and screens for Genie, and a price comparison of models | Chose Gemini's free tier over the AI's suggestion |
+| 27 Dec 2026 | Genie agent, and account creation on the sign-in page | Asked for account creation there |
+| 27 Dec 2026 | Guardrails, 15 test cases and the web app | Visitors must see the whole page, and be asked to log in when they type |
+| 27 Dec 2026 | Fix for portions | Found that Genie forgot "dinner for two" after changing restaurant |
+| 27 Dec 2026 | This README and ARCHITECTURE.md | Chose what they must cover |
+
+**How the AI's work was checked:** more than 300 automated tests against a real Postgres, type checks, trial orders in a real browser, and the 15 guardrail cases with real Gemini. Those trials found mistakes that were then fixed, such as Gemini showing its reasoning as an answer, and Genie silently ignoring a request for another address.
